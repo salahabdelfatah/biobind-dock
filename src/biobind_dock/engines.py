@@ -73,6 +73,7 @@ def run_boltz_predict(
     num_poses: int = 5,
     seed: int = 202601,
     use_msa_server: bool = True,
+    no_kernels: bool = False,
 ) -> Path:
     """Invoke `boltz predict` CLI on a prepared Boltz-2 YAML input."""
     boltz_bin = shutil.which("boltz")
@@ -84,12 +85,25 @@ def run_boltz_predict(
     cmd = [
         boltz_bin, "predict", str(yaml_resolved),
         "--out_dir", str(odir),
+        "--output_format", "mmcif",
         "--diffusion_samples", str(int(num_poses)),
         "--seed", str(int(seed)),
     ]
     if use_msa_server:
         cmd.append("--use_msa_server")
-    _run_checked(cmd, log_path=odir / "boltz_predict.log")
+    if no_kernels:
+        cmd.append("--no_kernels")
+    print(f"Running Boltz-2 ({num_poses} samples, no_kernels={no_kernels})...", flush=True)
+    try:
+        _run_checked(cmd, log_path=odir / "boltz_predict.log")
+    except RuntimeError as exc:
+        err_low = str(exc).lower()
+        kernel_markers = ("kernel", "cuequivariance", "trifast", "no_kernels", "capability")
+        if not no_kernels and any(tok in err_low for tok in kernel_markers):
+            print("Boltz-2 CUDA kernel issue detected; retrying with --no_kernels...", flush=True)
+            _run_checked([*cmd, "--no_kernels"], log_path=odir / "boltz_predict_nokernels.log")
+        else:
+            raise
     return odir
 
 
