@@ -393,6 +393,8 @@ def prepare_vina_ligand(
 
 def _pdbqt_block_to_pdb(block_lines: list[str], out_pdb: Path, resname: str = "LIG", chain_id: str = "B") -> Path:
     serial = 0
+    used_names: set[str] = set()
+    elem_counts: dict[str, int] = {}
     out_lines: list[str] = []
     for raw in block_lines:
         rec = raw[:6].strip().upper()
@@ -406,6 +408,15 @@ def _pdbqt_block_to_pdb(block_lines: list[str], out_pdb: Path, resname: str = "L
             elem = re.sub(r"[^A-Za-z]", "", atom_name)[:1].upper() or "C"
         if elem == "H":
             continue
+        if not atom_name or not any(ch.isdigit() for ch in atom_name) or atom_name in used_names:
+            count = elem_counts.get(elem, 0) + 1
+            candidate = f"{elem}{count}"[:4]
+            while candidate in used_names:
+                count += 1
+                candidate = f"{elem}{count}"[:4]
+            elem_counts[elem] = count
+            atom_name = candidate
+        used_names.add(atom_name)
         x = float(raw[30:38])
         y = float(raw[38:46])
         z = float(raw[46:54])

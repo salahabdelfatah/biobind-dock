@@ -13,6 +13,13 @@ from biobind_dock.plotting import (
     plot_pose_leaderboard,
     plot_uniprot_contact_map,
 )
+from biobind_dock.prep import _format_pdb_atom_line
+from biobind_dock.visualize3d import (
+    analyze_atomic_interactions,
+    plot_2d_atomic_interaction_diagram,
+    render_pymol_binding_site,
+    write_interactive_3dmol_html,
+)
 
 
 def test_handoff_exports_valid_biobind_md_yaml(tmp_path: Path) -> None:
@@ -67,3 +74,76 @@ def test_plotting_suite_generates_all_four_figures(tmp_path: Path) -> None:
     p4 = plot_uniprot_contact_map([188, 189, 190, 191], [0.2, 1.0, 0.8, 0.1], [189, 190], tmp_path, "TestJob")
     for p in (p1, p2, p3, p4):
         assert p.is_file() and p.stat().st_size > 1000
+
+
+def test_visualize3d_small_molecule_and_peptide_offline(tmp_path: Path) -> None:
+    # 1. Small-molecule complex with salt bridge (ASP189 OD1 <-> BEN N1) and H-bond (SER190 OG <-> BEN N2)
+    sm_lines = [
+        _format_pdb_atom_line("ATOM", 1, "CA", "ASP", "A", 189, "", -2.0, 0.0, 0.0, 1.0, 0.0, "C"),
+        _format_pdb_atom_line("ATOM", 2, "OD1", "ASP", "A", 189, "", -0.2, 0.0, 0.0, 1.0, 0.0, "O"),
+        _format_pdb_atom_line("ATOM", 3, "OD2", "ASP", "A", 189, "", -1.4, 2.2, 0.0, 1.0, 0.0, "O"),
+        _format_pdb_atom_line("ATOM", 4, "CA", "SER", "A", 190, "", 3.5, 5.2, 0.0, 1.0, 0.0, "C"),
+        _format_pdb_atom_line("ATOM", 5, "OG", "SER", "A", 190, "", 2.0, 4.3, 0.0, 1.0, 0.0, "O"),
+        _format_pdb_atom_line("ATOM", 6, "CA", "TRP", "A", 215, "", 5.2, -1.5, 0.5, 1.0, 0.0, "C"),
+        _format_pdb_atom_line("ATOM", 7, "CZ2", "TRP", "A", 215, "", 4.1, -1.2, 0.2, 1.0, 0.0, "C"),
+        "TER",
+        _format_pdb_atom_line("HETATM", 8, "N1", "BEN", "B", 1, "", 2.6, -0.3, 0.0, 1.0, 0.0, "N"),
+        _format_pdb_atom_line("HETATM", 9, "C1", "BEN", "B", 1, "", 2.5, 1.0, 0.0, 1.0, 0.0, "C"),
+        _format_pdb_atom_line("HETATM", 10, "N2", "BEN", "B", 1, "", 1.3, 1.6, 0.0, 1.0, 0.0, "N"),
+        _format_pdb_atom_line("HETATM", 11, "C2", "BEN", "B", 1, "", 3.8, 1.8, 0.0, 1.0, 0.0, "C"),
+        "TER",
+        "END",
+    ]
+    sm_pdb = tmp_path / "sm_complex.pdb"
+    sm_pdb.write_text("\n".join(sm_lines) + "\n", encoding="utf-8")
+
+    info = analyze_atomic_interactions(
+        sm_pdb, receptor_chains=["A"], ligand_resname="BEN", uniprot_pin_resnums=[189, 190]
+    )
+    assert info["binder_mode"] == "small_molecule"
+    assert any(it["kind"] == "Salt Bridge" and it["resnum"] == 189 and it["is_uniprot_pin"] for it in info["interactions"])
+    assert any(it["kind"] == "H-Bond" and it["resnum"] == 190 for it in info["interactions"])
+    assert len(info["binder_bonds"]) >= 3
+
+    p2d_sm = plot_2d_atomic_interaction_diagram(
+        sm_pdb, tmp_path / "plots", "SMTest", receptor_chains=["A"], ligand_resname="BEN",
+        uniprot_pin_resnums=[189, 190], subtitle="Unit test small molecule",
+    )
+    assert p2d_sm.is_file() and p2d_sm.stat().st_size > 5000
+
+    viz = render_pymol_binding_site(
+        sm_pdb, tmp_path / "plots", "SMTest", receptor_chains=["A"], ligand_resname="BEN",
+        uniprot_pin_resnums=[189, 190], subtitle="Unit test 3D",
+    )
+    assert Path(viz["png"]).is_file() and Path(viz["png"]).stat().st_size > 5000
+    assert Path(viz["pml"]).is_file()
+    assert "bb_emerald" in Path(viz["pml"]).read_text(encoding="utf-8")
+
+    html_p = write_interactive_3dmol_html(
+        sm_pdb, tmp_path / "plots" / "sm.html", "SMTest", receptor_chains=["A"],
+        ligand_resname="BEN", uniprot_pin_resnums=[189, 190],
+    )
+    assert html_p.is_file() and "3Dmol.createViewer" in html_p.read_text(encoding="utf-8")
+
+    # 2. Peptide complex (2D schematic + H-bond detection)
+    pep_lines = [
+        _format_pdb_atom_line("ATOM", 1, "CA", "GLY", "A", 1, "", 0.0, 0.0, 0.0, 1.0, 0.0, "C"),
+        _format_pdb_atom_line("ATOM", 2, "N", "GLY", "A", 1, "", 0.0, 1.5, 0.0, 1.0, 0.0, "N"),
+        _format_pdb_atom_line("ATOM", 3, "CA", "LEU", "A", 2, "", 3.8, 0.0, 0.0, 1.0, 0.0, "C"),
+        _format_pdb_atom_line("ATOM", 4, "O", "LEU", "A", 2, "", 3.8, 1.8, 0.0, 1.0, 0.0, "O"),
+        "TER",
+        _format_pdb_atom_line("ATOM", 5, "CA", "ASP", "B", 1, "", 0.0, 4.4, 0.0, 1.0, 0.0, "C"),
+        _format_pdb_atom_line("ATOM", 6, "OD1", "ASP", "B", 1, "", 0.0, 4.3, 0.0, 1.0, 0.0, "O"),
+        _format_pdb_atom_line("ATOM", 7, "CA", "LEU", "B", 2, "", 3.8, 4.5, 0.0, 1.0, 0.0, "C"),
+        _format_pdb_atom_line("ATOM", 8, "N", "LEU", "B", 2, "", 3.8, 4.6, 0.0, 1.0, 0.0, "N"),
+        "TER",
+        "END",
+    ]
+    pep_pdb = tmp_path / "pep_complex.pdb"
+    pep_pdb.write_text("\n".join(pep_lines) + "\n", encoding="utf-8")
+
+    p2d_pep = plot_2d_atomic_interaction_diagram(
+        pep_pdb, tmp_path / "plots", "PepTest", receptor_chains=["A"], binder_chains=["B"],
+        uniprot_pin_seq_indices=[1], subtitle="Unit test peptide",
+    )
+    assert p2d_pep.is_file() and p2d_pep.stat().st_size > 5000

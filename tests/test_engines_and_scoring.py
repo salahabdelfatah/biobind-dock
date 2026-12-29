@@ -79,6 +79,26 @@ def test_parse_vina_pdbqt_models(tmp_path: Path) -> None:
     assert Path(poses[0]["ligand_pdb"]).is_file()
 
 
+def test_parse_vina_pdbqt_disambiguates_duplicate_bare_atom_names(tmp_path: Path) -> None:
+    pdbqt = tmp_path / "dup.pdbqt"
+    pdbqt.write_text(
+        "MODEL 1\n"
+        "REMARK VINA RESULT:   -6.1      0.000      0.000\n"
+        "ATOM      1  C   BEN B   1       0.000   0.000   0.000  1.00  0.00     0.000 A \n"
+        "ATOM      2  C   BEN B   1       1.400   0.000   0.000  1.00  0.00     0.000 A \n"
+        "ATOM      3  N   BEN B   1       2.700   0.000   0.000  1.00  0.00     0.000 NA\n"
+        "ENDMDL\n",
+        encoding="utf-8",
+    )
+    poses = parse_vina_pdbqt_models(pdbqt, tmp_path / "dup_poses", resname="BEN")
+    names = [
+        ln[12:16].strip()
+        for ln in Path(poses[0]["ligand_pdb"]).read_text(encoding="utf-8").splitlines()
+        if ln.startswith("HETATM")
+    ]
+    assert names == ["C1", "C2", "N1"]
+
+
 def test_symmetry_aware_ligand_rmsd_invariant_to_atom_permutation() -> None:
     ref_xyz = np.array([[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [0.7, 1.2, 0.0], [2.5, 0.0, 0.0]])
     ref_el = ["C", "C", "C", "N"]
