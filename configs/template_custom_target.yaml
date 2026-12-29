@@ -1,0 +1,45 @@
+# Custom Target Template — Illustrating All 5 Binding-Site Modes
+#
+# Supported `pocket.mode` options:
+#   - "blind_cofold"     : Global surface search via Boltz-2 / Chai-1 (zero pocket prior)
+#   - "auto_pocket"      : Blind cavity detection via fpocket (or pure-NumPy concavity fallback)
+#   - "uniprot_auto"     : Auto-map UniProtKB Active/Binding/Mutagenesis residues onto PDB coords
+#   - "hotspot_residues" : User-specified epitope/active-site residues (e.g., ["A:ASP:189", "A:SER:190"])
+#   - "reference_ligand" : Redocking / lead optimization around a reference ligand/peptide centroid
+#
+# Supported `engine` options: "boltz2", "chai1", "vina"
+# Supported `binder_type` options: "peptide", "protein", "small_molecule"
+
+job_name: "Custom_UniProt_Guided"
+pdb_id: "3PTB"
+uniprot_id: "P00760"
+binder_type: "small_molecule"
+engine: "vina"
+
+receptor_chains: ["A"]
+binder_chains: []
+ligand_resname: "BEN"
+ligand_smiles: "NC(=[NH2+])c1ccccc1"
+ligand_charge: 1
+
+pocket:
+  mode: "uniprot_auto"
+  # Example for mode: "hotspot_residues"
+  # hotspot_residues: ["A:ASP:189", "A:SER:190", "A:GLY:219"]
+  hotspot_residues: []
+  padding_a: 10.0
+  min_box_size_a: 20.0
+  max_box_size_a: 36.0
+  top_k_pockets: 1
+  max_distance_a: 6.0
+
+num_poses: 9
+exhaustiveness: 16
+seed: 202601
+randomize_input_pose: true
+validate_uniprot: true
+
+handoff:
+  export_top_n: 1
+  production_ns: 20.0
+  force_field: null

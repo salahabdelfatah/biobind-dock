@@ -1,0 +1,34 @@
+# Leak-Free Blind Small-Molecule Docking + UniProt Functional Site Validation Benchmark
+# Target: Bovine Beta-Trypsin (Chain A, UniProt P00760) + Benzamidine (BEN, +1)
+# Note: PDB Asp189 maps to UniProt P00760 Asp194 via sequence alignment (automatic!).
+job_name: "3PTB_Trypsin_BEN"
+pdb_id: "3PTB"
+uniprot_id: "P00760"
+binder_type: "small_molecule"
+engine: "vina"
+
+receptor_chains: ["A"]
+binder_chains: []
+ligand_resname: "BEN"
+ligand_smiles: "NC(=[NH2+])c1ccccc1"
+ligand_charge: 1
+
+pocket:
+  mode: "auto_pocket"
+  hotspot_residues: []
+  padding_a: 10.0
+  min_box_size_a: 20.0
+  max_box_size_a: 36.0
+  top_k_pockets: 1
+  max_distance_a: 6.0
+
+num_poses: 9
+exhaustiveness: 16
+seed: 202601
+randomize_input_pose: true
+validate_uniprot: true
+
+handoff:
+  export_top_n: 1
+  production_ns: 20.0
+  force_field: null

@@ -1,0 +1,31 @@
+# Post-cutoff 1.00 A Protein-Peptide Co-Folding Benchmark
+# Target: PDLIM5 PDZ domain (Chain A, UniProt Q96HC4) + AAK1 peptide (Chain B, VDQLIDL)
+job_name: "9F6S_PDLIM5_AAK1"
+pdb_id: "9F6S"
+uniprot_id: "Q96HC4"
+binder_type: "peptide"
+engine: "boltz2"
+
+receptor_chains: ["A"]
+binder_chains: ["B"]
+binder_sequence: null
+
+pocket:
+  mode: "blind_cofold"
+  hotspot_residues: []
+  padding_a: 10.0
+  min_box_size_a: 20.0
+  max_box_size_a: 36.0
+  top_k_pockets: 1
+  max_distance_a: 6.0
+
+num_poses: 5
+exhaustiveness: 16
+seed: 202601
+randomize_input_pose: true
+validate_uniprot: true
+
+handoff:
+  export_top_n: 1
+  production_ns: 20.0
+  force_field: null

@@ -1,0 +1,24 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Docking intermediates, predicted archives & temporary outputs
+*.pdbqt
+*_out/
+boltz_results*/
+chai_results*/
+work/
+results/
+tmp/
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db

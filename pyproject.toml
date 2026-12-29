@@ -1,0 +1,73 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "biobind-dock"
+version = "0.1.0"
+description = "Multi-engine AI co-folding and molecular docking (Boltz-2, Chai-1, AutoDock Vina) with 5 binding-site modes, sequence-aligned UniProt functional site validation, DockQ/symmetry-aware scoring, and 1-command handoff to biobind-md."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "Salah Abdelfatah Mostafa" },
+]
+keywords = [
+  "molecular-docking",
+  "boltz-2",
+  "chai-1",
+  "autodock-vina",
+  "uniprot",
+  "dockq",
+  "peptide-design",
+  "computational-biophysics",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+  "Topic :: Scientific/Engineering :: Chemistry",
+]
+dependencies = [
+  "numpy>=1.24",
+  "pandas>=2.0",
+  "scipy>=1.11",
+  "matplotlib>=3.8",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+bio = [
+  "biopython>=1.83",
+  "rdkit>=2024.3",
+]
+cofold = [
+  "boltz>=2.0",
+]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/salahabdelfatah/biobind-dock"
+Repository = "https://github.com/salahabdelfatah/biobind-dock"
+
+[project.scripts]
+biobind-dock = "biobind_dock.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
