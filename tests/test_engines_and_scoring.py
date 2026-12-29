@@ -5,9 +5,19 @@ import numpy as np
 import pytest
 import yaml
 
-from biobind_dock.engines import parse_vina_pdbqt_models, write_boltz_yaml, write_chai_inputs
+from biobind_dock.config import DockJobConfig, PocketConfig
+from biobind_dock.engines import (
+    _sanitize_rigid_receptor_pdbqt,
+    parse_vina_pdbqt_models,
+    write_boltz_yaml,
+    write_chai_inputs,
+)
 from biobind_dock.prep import _format_pdb_atom_line, extract_chain_sequences
-from biobind_dock.scoring import compute_dockq_metrics, compute_symmetry_aware_ligand_rmsd
+from biobind_dock.scoring import (
+    compute_dockq_metrics,
+    compute_symmetry_aware_ligand_rmsd,
+    rank_and_evaluate_poses,
+)
 
 
 def test_boltz_yaml_and_chai_restraints_writers(tmp_path: Path) -> None:
@@ -105,3 +115,86 @@ def test_dockq_exact_for_identical_and_displaced_complex(tmp_path: Path) -> None
     assert dq_bad["fnat"] == pytest.approx(0.0)
     assert dq_bad["DockQ"] < 0.23
     assert dq_bad["CAPRI_class"] == "Incorrect"
+
+
+def test_sanitize_rigid_receptor_pdbqt_strips_torsion_tags(tmp_path: Path) -> None:
+    pdbqt = tmp_path / "rec.pdbqt"
+    pdbqt.write_text(
+        "MODEL 1\n"
+        "ROOT\n"
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00     0.000 C \n"
+        "ENDROOT\n"
+        "BRANCH   1   2\n"
+        "ENDBRANCH   1   2\n"
+        "TORSDOF 0\n"
+        "ENDMDL\n",
+        encoding="utf-8",
+    )
+    _sanitize_rigid_receptor_pdbqt(pdbqt)
+    out_lines = [ln.strip() for ln in pdbqt.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(out_lines) == 1
+    assert out_lines[0].startswith("ATOM")
+
+
+def test_rank_and_evaluate_cofold_uniprot_uses_pose_frame(tmp_path: Path) -> None:
+    # Crystal receptor at origin (ASP is residue 2)
+    seq = "ADSGKP"
+    aa3 = {"A": "ALA", "D": "ASP", "S": "SER", "G": "GLY", "K": "LYS", "P": "PRO"}
+    rec_lines = [
+        _format_pdb_atom_line("ATOM", i, "CA", aa3[aa], "A", i, "", float(i * 3.8), 0.0, 0.0, 1.0, 0.0, "C")
+        for i, aa in enumerate(seq, start=1)
+    ]
+    rec_lines.extend(["TER", "END"])
+    rec_pdb = tmp_path / "crystal_rec.pdb"
+    rec_pdb.write_text("\n".join(rec_lines) + "\n", encoding="utf-8")
+    chain_info = extract_chain_sequences(rec_pdb)
+
+    # Shifted Boltz-2-like complex (+50, +50, +50 A) with binder right beside ASP2 in shifted frame
+    shift = 50.0
+    pose_lines = [
+        _format_pdb_atom_line("ATOM", i, "CA", aa3[aa], "A", i, "", float(i * 3.8) + shift, shift, shift, 1.0, 0.9, "C")
+        for i, aa in enumerate(seq, start=1)
+    ]
+    pose_lines.append("TER")
+    pose_lines.append(
+        _format_pdb_atom_line("ATOM", len(seq) + 1, "CA", "VAL", "B", 1, "", 2 * 3.8 + shift, shift + 3.0, shift, 1.0, 0.9, "C")
+    )
+    pose_lines.extend(["TER", "END"])
+    pose_pdb = tmp_path / "boltz_pose_0.pdb"
+    pose_pdb.write_text("\n".join(pose_lines) + "\n", encoding="utf-8")
+
+    cfg = DockJobConfig(
+        job_name="CofoldShiftTest",
+        uniprot_id="P12345",
+        binder_type="peptide",
+        engine="boltz2",
+        receptor_chains=["A"],
+        binder_chains=["B"],
+        binder_sequence="V",
+        pocket=PocketConfig(mode="blind_cofold"),
+    )
+    uni_sites = {
+        "accession": "P12345",
+        "protein_name": "ShiftTest",
+        "sequence": seq,
+        "pin_residues": [2],
+        "pin_details": [{"type": "Binding site", "start": 2, "end": 2, "description": "Asp2"}],
+        "regions": [],
+    }
+    poses = [
+        {
+            "pose_id": "boltz_model_0",
+            "engine": "boltz2",
+            "pose_index": 0,
+            "complex_pdb": pose_pdb,
+            "ligand_pdb": None,
+            "ligand_sdf": None,
+            "iptm": 0.91,
+            "ptm": 0.90,
+            "plddt": 90.0,
+            "vina_kcal_mol": None,
+        }
+    ]
+    df, u_reports = rank_and_evaluate_poses(poses, cfg, rec_pdb, chain_info, uniprot_sites=uni_sites)
+    assert df.loc[0, "uniprot_verdict"] == "Verified On-Target"
+    assert u_reports[0]["pose_id"] == df.loc[0, "pose_id"]

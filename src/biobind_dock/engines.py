@@ -78,10 +78,11 @@ def run_boltz_predict(
     boltz_bin = shutil.which("boltz")
     if boltz_bin is None:
         raise FileNotFoundError("`boltz` executable not found on PATH. Install with `pip install boltz`.")
-    odir = Path(out_dir)
+    yaml_resolved = Path(yaml_path).resolve()
+    odir = Path(out_dir).resolve()
     odir.mkdir(parents=True, exist_ok=True)
     cmd = [
-        boltz_bin, "predict", str(yaml_path),
+        boltz_bin, "predict", str(yaml_resolved),
         "--out_dir", str(odir),
         "--diffusion_samples", str(int(num_poses)),
         "--seed", str(int(seed)),
@@ -221,15 +222,17 @@ def run_chai_predict(
     seed: int = 202601,
 ) -> Path:
     """Run Chai-1 inference via `chai_lab.chai1.run_inference` or `chai-lab fold` CLI."""
-    odir = Path(out_dir)
+    fasta_resolved = Path(fasta_path).resolve()
+    odir = Path(out_dir).resolve()
+    cons_resolved = Path(constraint_path).resolve() if constraint_path else None
     odir.mkdir(parents=True, exist_ok=True)
     try:
         from chai_lab.chai1 import run_inference
 
         run_inference(
-            fasta_file=Path(fasta_path),
+            fasta_file=fasta_resolved,
             output_dir=odir,
-            constraint_path=Path(constraint_path) if constraint_path else None,
+            constraint_path=cons_resolved,
             num_trunk_recycles=3,
             num_diffn_timesteps=200,
             num_diffn_samples=int(num_poses),
@@ -240,9 +243,9 @@ def run_chai_predict(
         chai_bin = shutil.which("chai-lab")
         if chai_bin is None:
             raise FileNotFoundError("Neither `chai_lab` Python package nor `chai-lab` CLI found.")
-        cmd = [chai_bin, "fold", str(fasta_path), str(odir)]
-        if constraint_path:
-            cmd.extend(["--constraint", str(constraint_path)])
+        cmd = [chai_bin, "fold", str(fasta_resolved), str(odir)]
+        if cons_resolved:
+            cmd.extend(["--constraint", str(cons_resolved)])
         _run_checked(cmd, log_path=odir / "chai_predict.log")
         return odir
 
@@ -324,14 +327,30 @@ def _randomize_sdf_coordinates(sdf_path: Path, seed: int = 202601) -> None:
     sdf_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+_RIGID_RECEPTOR_STRIP_PREFIXES = ("ROOT", "ENDROOT", "BRANCH", "ENDBRANCH", "TORSDOF", "MODEL", "ENDMDL")
+
+
+def _sanitize_rigid_receptor_pdbqt(pdbqt_path: Path) -> None:
+    """Strip any ligand torsion/model tags that OpenBabel may emit in rigid receptor PDBQTs."""
+    lines = pdbqt_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    cleaned = [
+        ln for ln in lines
+        if not ln.lstrip().startswith(_RIGID_RECEPTOR_STRIP_PREFIXES)
+    ]
+    pdbqt_path.write_text("\n".join(cleaned) + "\n", encoding="utf-8")
+
+
 def prepare_vina_receptor(receptor_pdb: str | Path, out_pdbqt: str | Path) -> Path:
     """Convert a clean receptor PDB to rigid Vina PDBQT (`obabel -xr -p 7.4`)."""
     obabel = shutil.which("obabel")
     if obabel is None:
         raise FileNotFoundError("`obabel` executable not found on PATH.")
-    out = Path(out_pdbqt)
+    rec_resolved = Path(receptor_pdb).resolve()
+    out = Path(out_pdbqt).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
-    _run_checked([obabel, "-ipdb", str(receptor_pdb), "-opdbqt", "-O", str(out), "-xr", "-p", "7.4"])
+    _run_checked([obabel, "-ipdb", str(rec_resolved), "-opdbqt", "-O", str(out), "-xr", "-p", "7.4"])
+    if out.is_file() and out.stat().st_size > 0:
+        _sanitize_rigid_receptor_pdbqt(out)
     if not out.is_file() or out.stat().st_size == 0:
         raise RuntimeError(f"OpenBabel produced empty receptor PDBQT: {out}")
     return out
@@ -349,7 +368,7 @@ def prepare_vina_ligand(
     obabel = shutil.which("obabel")
     if obabel is None:
         raise FileNotFoundError("`obabel` executable not found on PATH.")
-    odir = Path(out_dir)
+    odir = Path(out_dir).resolve()
     odir.mkdir(parents=True, exist_ok=True)
     sdf_path = odir / f"{resname}_prep.sdf"
     pdbqt_path = odir / f"{resname}_prep.pdbqt"
@@ -357,7 +376,7 @@ def prepare_vina_ligand(
     if smiles:
         _run_checked([obabel, f"-:{smiles}", "--gen3d", "-p", "7.4", "-O", str(sdf_path)])
     elif input_file is not None:
-        src = Path(input_file)
+        src = Path(input_file).resolve()
         fmt = "pdb" if src.suffix.lower() == ".pdb" else "sdf"
         _run_checked([obabel, f"-i{fmt}", str(src), "-osdf", "-p", "7.4", "-O", str(sdf_path)])
     else:
@@ -518,13 +537,15 @@ def run_vina_docking(
     if vina_bin is None:
         raise FileNotFoundError("`vina` executable not found on PATH. Install via conda-forge `vina`.")
 
-    odir = Path(out_dir)
+    rec_resolved = Path(receptor_pdb).resolve()
+    odir = Path(out_dir).resolve()
+    lig_resolved = Path(ligand_file).resolve() if ligand_file is not None else None
     odir.mkdir(parents=True, exist_ok=True)
-    rec_pdbqt = prepare_vina_receptor(receptor_pdb, odir / "receptor.pdbqt")
+    rec_pdbqt = prepare_vina_receptor(rec_resolved, odir / "receptor.pdbqt")
     lig = prepare_vina_ligand(
         odir / "ligand_prep",
         smiles=smiles,
-        input_file=ligand_file,
+        input_file=lig_resolved,
         resname=resname,
         randomize_pose=randomize_pose,
         seed=seed,
@@ -551,5 +572,5 @@ def run_vina_docking(
         out_dir=odir / "poses",
         resname=resname,
         chain_id="B",
-        receptor_pdb=receptor_pdb,
+        receptor_pdb=rec_resolved,
     )

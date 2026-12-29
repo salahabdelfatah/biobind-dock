@@ -181,14 +181,14 @@ def detect_pockets_fpocket(
     if fp_bin is None:
         return detect_pockets_geometric(receptor_pdb, chain_info=chain_info, top_k=top_k)
 
-    rec = Path(receptor_pdb)
-    wdir = Path(work_dir)
+    rec = Path(receptor_pdb).resolve()
+    wdir = Path(work_dir).resolve()
     wdir.mkdir(parents=True, exist_ok=True)
     local_rec = wdir / rec.name
-    if rec.resolve() != local_rec.resolve():
+    if rec != local_rec.resolve():
         shutil.copy2(rec, local_rec)
 
-    proc = subprocess.run([fp_bin, "-f", str(local_rec)], cwd=str(wdir), capture_output=True, text=True)
+    proc = subprocess.run([fp_bin, "-f", local_rec.name], cwd=str(wdir), capture_output=True, text=True)
     out_dir = wdir / f"{local_rec.stem}_out"
     info_txt = out_dir / f"{local_rec.stem}_info.txt"
     pockets_dir = out_dir / "pockets"
@@ -196,6 +196,7 @@ def detect_pockets_fpocket(
     if proc.returncode != 0 or not pockets_dir.is_dir():
         return detect_pockets_geometric(receptor_pdb, chain_info=chain_info, top_k=top_k)
 
+    fp_scores: dict[int, float] = {}
     drug_scores: dict[int, float] = {}
     if info_txt.is_file():
         cur_id: int | None = None
@@ -204,11 +205,15 @@ def detect_pockets_fpocket(
             if m_id:
                 cur_id = int(m_id.group(1))
                 continue
-            if cur_id is not None and "Druggability Score" in ln:
-                try:
-                    drug_scores[cur_id] = float(ln.split(":")[-1].strip())
-                except ValueError:
-                    pass
+            if cur_id is not None:
+                m_sc = re.match(r"^Score\s*:\s*(-?\d+(?:\.\d+)?)", ln.strip())
+                if m_sc:
+                    fp_scores[cur_id] = float(m_sc.group(1))
+                elif "Druggability Score" in ln:
+                    try:
+                        drug_scores[cur_id] = float(ln.split(":")[-1].strip())
+                    except ValueError:
+                        pass
 
     parsed: list[dict[str, Any]] = []
     for atm_pdb in sorted(pockets_dir.glob("pocket*_atm.pdb")):
@@ -232,7 +237,8 @@ def detect_pockets_fpocket(
             {
                 "pocket_id": pid,
                 "source": "fpocket",
-                "score": round(drug_scores.get(pid, 0.0), 4),
+                "score": round(fp_scores.get(pid, drug_scores.get(pid, 0.0)), 4),
+                "druggability_score": round(drug_scores.get(pid, 0.0), 4),
                 "n_voxels": int(coords.shape[0]),
                 "mean_enclosure": None,
                 "center": box["center"],
@@ -244,7 +250,10 @@ def detect_pockets_fpocket(
     if not parsed:
         return detect_pockets_geometric(receptor_pdb, chain_info=chain_info, top_k=top_k)
 
-    parsed.sort(key=lambda item: float(item["score"]), reverse=True)
+    parsed.sort(
+        key=lambda item: (float(item["score"]), float(item.get("druggability_score", 0.0)), -int(item["pocket_id"])),
+        reverse=True,
+    )
     return parsed[: max(1, int(top_k))]
 
 

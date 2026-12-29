@@ -251,7 +251,7 @@ def rank_and_evaluate_poses(
     """Evaluate all poses (confidence, clashes, UniProt validation, optional ground truth) and rank."""
     rec_heavy_xyz, _ = load_heavy_atoms_from_pdb(receptor_pdb, include_hetatm=False)
     rows: list[dict[str, Any]] = []
-    uniprot_reports: list[dict[str, Any]] = []
+    uniprot_by_pose: dict[str, dict[str, Any]] = {}
 
     ref_lig_xyz = np.empty((0, 3), dtype=np.float64)
     ref_lig_el: list[str] = []
@@ -263,10 +263,18 @@ def rank_and_evaluate_poses(
         lig_chains = None if pose.get("ligand_pdb") else (cfg.binder_chains or ["B"])
         lig_xyz, lig_el = load_heavy_atoms_from_pdb(lig_src, chains=lig_chains, include_hetatm=True)
         pose_rec_xyz = rec_heavy_xyz
+        pose_chain_info = chain_info
         if not pose.get("ligand_pdb") and pose.get("complex_pdb"):
             r_pred, _ = load_heavy_atoms_from_pdb(pose["complex_pdb"], chains=cfg.receptor_chains, include_hetatm=False)
             if r_pred.size > 0:
                 pose_rec_xyz = r_pred
+            pred_info = extract_chain_sequences(pose["complex_pdb"])
+            filtered = {ch: pred_info[ch] for ch in cfg.receptor_chains if ch in pred_info}
+            if not filtered and pred_info:
+                first_ch = sorted(pred_info.keys())[0]
+                filtered = {first_ch: pred_info[first_ch]}
+            if filtered:
+                pose_chain_info = filtered
 
         clash = compute_steric_clashes(pose_rec_xyz, lig_xyz)
         centroid = lig_xyz.mean(axis=0).tolist() if lig_xyz.shape[0] > 0 else [None, None, None]
@@ -300,11 +308,12 @@ def rank_and_evaluate_poses(
         if uniprot_sites is not None and cfg.validate_uniprot:
             u_rep = validate_pose_against_uniprot(
                 lig_xyz,
-                chain_info,
+                pose_chain_info,
                 uniprot_sites,
                 pocket_mode=cfg.pocket.mode,
             )
-            uniprot_reports.append(u_rep)
+            u_rep["pose_id"] = pose["pose_id"]
+            uniprot_by_pose[pose["pose_id"]] = u_rep
             row["uniprot_verdict"] = u_rep["verdict"]
             row["uniprot_regime"] = u_rep["validation_regime"]
             row["uniprot_pin_recall"] = u_rep["pin_recall"]
@@ -335,7 +344,7 @@ def rank_and_evaluate_poses(
 
     df = pd.DataFrame(rows)
     if df.empty:
-        return df, uniprot_reports
+        return df, []
 
     if cfg.engine == "vina":
         df = df.sort_values(
@@ -351,4 +360,5 @@ def rank_and_evaluate_poses(
         ).reset_index(drop=True)
 
     df.insert(0, "rank", np.arange(1, len(df) + 1))
-    return df, uniprot_reports
+    ordered_reports = [uniprot_by_pose[pid] for pid in df["pose_id"] if pid in uniprot_by_pose]
+    return df, ordered_reports

@@ -26,10 +26,11 @@ def export_to_biobind_md(
         return []
 
     pose_map = {p["pose_id"]: p for p in poses}
-    report_map = {
-        poses[i]["pose_id"]: uniprot_reports[i]
-        for i in range(min(len(poses), len(uniprot_reports or [])))
-    }
+    report_map: dict[str, dict[str, Any]] = {}
+    for i, rep in enumerate(uniprot_reports or []):
+        key = str(rep["pose_id"]) if "pose_id" in rep else (poses[i]["pose_id"] if i < len(poses) else None)
+        if key is not None:
+            report_map[key] = rep
     top_n = min(int(cfg.handoff.export_top_n), len(ranked_df))
     root = Path(out_dir) / "biobind_md_handoff"
     root.mkdir(parents=True, exist_ok=True)
