@@ -762,6 +762,13 @@ def _interp_color_hex(c1: tuple[float, float, float], c2: tuple[float, float, fl
     return (c1[0] + (c2[0] - c1[0]) * tt, c1[1] + (c2[1] - c1[1]) * tt, c1[2] + (c2[2] - c1[2]) * tt)
 
 
+def _box_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    """Overlap area between two axis-aligned boxes given as (x0, y0, x1, y1)."""
+    ox = min(a[2], b[2]) - max(a[0], b[0])
+    oy = min(a[3], b[3]) - max(a[1], b[1])
+    return float(ox * oy) if (ox > 0.0 and oy > 0.0) else 0.0
+
+
 def _ss_summary_label(ss_codes: list[str]) -> str:
     has_h = "H" in ss_codes
     has_e = "E" in ss_codes
@@ -1277,11 +1284,27 @@ def _layout_pocket_side(
     return placed_segs, anchor_xs, badge_w
 
 
+WALL_PALETTES: dict[str, dict[str, str]] = {
+    # Upper and lower pocket walls are hue-separated so the two halves of the
+    # binding cleft stay distinguishable where they approach the binder.
+    "upper": {
+        "edge": "#334E68", "fill": "#BCD3E8", "shade": "#88A8C6",
+        "hi": "#EDF6FF", "helix_front": "#C9DFF3", "helix_back": "#7FA1C2",
+    },
+    "lower": {
+        "edge": "#2F5D5B", "fill": "#BBDCD5", "shade": "#8ABAB2",
+        "hi": "#EAF8F4", "helix_front": "#C8E7E0", "helix_back": "#82B3AB",
+    },
+}
+
+
 def _draw_ribbon_segment(
     ax: Any,
     pts_2d: np.ndarray,
     ss_vals: list[str],
     side: int,
+    palette: dict[str, str] | None = None,
+    z_base: float = 0.0,
 ) -> None:
     """Draw smooth, seam-free sculpted secondary-structure ribbons (α-helix, β-strand, loop)."""
     n = pts_2d.shape[0]
@@ -1294,15 +1317,16 @@ def _draw_ribbon_segment(
     t_idx = np.linspace(0, n - 1, m)
     ss_sm = [ss_vals[int(round(t))] for t in t_idx]
 
-    edge_col = "#334E68"
-    loop_fill = "#BCD3E8"
-    loop_hi = "#EBF5FE"
-    strand_fill = "#BCD3E8"
-    strand_shade = "#88A8C6"
-    strand_hi = "#EDF6FF"
-    helix_front = "#C9DFF3"
-    helix_back = "#7FA1C2"
-    helix_hi = "#ECF6FF"
+    pal = palette or WALL_PALETTES["upper"]
+    edge_col = pal["edge"]
+    loop_fill = pal["fill"]
+    loop_hi = pal["hi"]
+    strand_fill = pal["fill"]
+    strand_shade = pal["shade"]
+    strand_hi = pal["hi"]
+    helix_front = pal["helix_front"]
+    helix_back = pal["helix_back"]
+    helix_hi = pal["hi"]
 
     r_start = 0
     while r_start < m - 1:
@@ -1317,12 +1341,12 @@ def _draw_ribbon_segment(
             continue
 
         if code == "C":
-            ax.plot(seg[:, 0], seg[:, 1], color=edge_col, lw=6.6, solid_capstyle="round", solid_joinstyle="round", zorder=2.2)
-            ax.plot(seg[:, 0], seg[:, 1], color=loop_fill, lw=4.6, solid_capstyle="round", solid_joinstyle="round", zorder=2.3)
-            ax.plot(seg[:, 0], seg[:, 1] + 0.024, color=loop_hi, lw=1.3, alpha=0.88, solid_capstyle="round", zorder=2.4)
+            ax.plot(seg[:, 0], seg[:, 1], color=edge_col, lw=7.0, solid_capstyle="round", solid_joinstyle="round", zorder=2.2 + z_base)
+            ax.plot(seg[:, 0], seg[:, 1], color=loop_fill, lw=5.0, solid_capstyle="round", solid_joinstyle="round", zorder=2.3 + z_base)
+            ax.plot(seg[:, 0], seg[:, 1] + 0.030, color=loop_hi, lw=1.7, alpha=0.88, solid_capstyle="round", zorder=2.4 + z_base)
         elif code == "E":
             ns = seg.shape[0]
-            half_w = 0.165
+            half_w = 0.195
             tang = np.zeros_like(seg)
             tang[0] = seg[1] - seg[0]
             tang[-1] = seg[-1] - seg[-2]
@@ -1333,17 +1357,23 @@ def _draw_ribbon_segment(
                 ln = float(np.linalg.norm(tang[k]))
                 norms[k] = np.array([-tang[k, 1], tang[k, 0]]) / ln if ln > 1e-6 else np.array([0.0, 1.0])
 
-            arrow_cut = max(1, ns - max(3, int(round(ns * 0.22))))
+            arrow_cut = max(1, ns - max(3, min(int(round(ns * 0.18)), 10)))
             body = seg[: arrow_cut + 1]
             bn = norms[: arrow_cut + 1]
             top_edge = body + bn * half_w
             bot_edge = body - bn * half_w
             head_base = seg[arrow_cut]
-            head_n = norms[arrow_cut]
             head_tip = seg[-1]
             hd = head_tip - head_base
             if float(np.linalg.norm(hd)) < 0.30:
-                head_tip = head_base + _normalize_vec(tang[arrow_cut], np.array([1.0, 0.0])) * 0.36
+                hd = _normalize_vec(tang[arrow_cut], np.array([1.0, 0.0])) * 0.36
+                head_tip = head_base + hd
+            # The flare must be square to the head axis itself; using the base tangent
+            # inverts the arrowhead wherever the backbone turns sharply at a strand end.
+            hd_u = _normalize_vec(hd, np.array([1.0, 0.0]))
+            head_n = np.array([-hd_u[1], hd_u[0]], dtype=np.float64)
+            if float(np.dot(head_n, norms[arrow_cut])) < 0.0:
+                head_n = -head_n
             # Single seamless closed polygon combining body + tapered arrowhead
             outer_poly = np.vstack([
                 top_edge,
@@ -1352,14 +1382,14 @@ def _draw_ribbon_segment(
                 (head_base - head_n * (half_w * 1.56))[None, :],
                 bot_edge[::-1],
             ])
-            ax.add_patch(Polygon(outer_poly, closed=True, facecolor=strand_fill, edgecolor=edge_col, lw=1.25, joinstyle="round", zorder=2.5))
+            ax.add_patch(Polygon(outer_poly, closed=True, facecolor=strand_fill, edgecolor=edge_col, lw=1.25, joinstyle="round", zorder=2.5 + z_base))
             # Soft lower bevel shadow
             shade_top = body - bn * (half_w * 0.22)
             shade_poly = np.vstack([shade_top, bot_edge[::-1]])
-            ax.add_patch(Polygon(shade_poly, closed=True, facecolor=strand_shade, edgecolor="none", alpha=0.52, zorder=2.6))
+            ax.add_patch(Polygon(shade_poly, closed=True, facecolor=strand_shade, edgecolor="none", alpha=0.52, zorder=2.6 + z_base))
             # Glossy top highlight edge
             hi_line = body + bn * (half_w * 0.56)
-            ax.plot(hi_line[:, 0], hi_line[:, 1], color=strand_hi, lw=1.1, alpha=0.88, solid_capstyle="round", zorder=2.65)
+            ax.plot(hi_line[:, 0], hi_line[:, 1], color=strand_hi, lw=1.1, alpha=0.88, solid_capstyle="round", zorder=2.65 + z_base)
         else:
             # Wide sculptural 3D coiled alpha-helix ribbon (~3.6 residues per turn)
             diffs = np.linalg.norm(np.diff(seg, axis=0), axis=1)
@@ -1399,10 +1429,10 @@ def _draw_ribbon_segment(
                             np.column_stack([sx - ox, sy - oy])[::-1],
                         ])
                         fc = helix_front if want_front else helix_back
-                        zo = 2.75 if want_front else 2.15
+                        zo = (2.75 if want_front else 2.15) + z_base
                         ax.add_patch(Polygon(poly, closed=True, facecolor=fc, edgecolor=edge_col, lw=1.1, joinstyle="round", zorder=zo))
                         if want_front:
-                            ax.plot(sx + ox * 0.25, sy + oy * 0.25, color=helix_hi, lw=1.8, alpha=0.88, solid_capstyle="round", zorder=2.8)
+                            ax.plot(sx + ox * 0.25, sy + oy * 0.25, color=helix_hi, lw=1.8, alpha=0.88, solid_capstyle="round", zorder=2.8 + z_base)
                     k = k_end
 
         r_start = seg_hi
@@ -1412,92 +1442,199 @@ def _draw_pocket_backbone_ribbon(
     ax: Any,
     rec_res: list[dict[str, Any]],
     placed_segments: list[list[dict[str, Any]]],
-    anchor_xs: dict[str, float],
     side: int,
-    y_band: float,
+    y_inner: float,
+    center: np.ndarray,
+    ux: np.ndarray,
     uy: np.ndarray,
-) -> tuple[dict[str, tuple[float, float]], str]:
-    """Draw strictly disjoint sculpted real 3D pocket ribbon segments and return ribbon anchors + SS label."""
-    if not placed_segments:
-        return {}, "Loop"
+    uz: np.ndarray,
+    x_lo: float = -6.25,
+    x_hi: float = 6.25,
+    band_h: float = 1.15,
+    target_x: dict[str, float] | None = None,
+) -> tuple[dict[str, tuple[float, float]], str, list[tuple[str, float]], float]:
+    """Draw one pocket wall unrolled from the real backbone, viewed face-on.
 
-    ribbon_xy: dict[str, tuple[float, float]] = {}
-    all_ss_seen: list[str] = []
+    Each contacting stretch is expanded into a contiguous backbone run and projected
+    onto the wall's own principal plane, which views it face-on. The wall is then
+    unrolled left to right along *projected* arc length, so the step between
+    consecutive CA atoms is their true separation in that view and a stretch running
+    into the page compresses exactly as it does there. The jump between two sequence
+    segments is their real projected separation, clamped to 2.5-13 A so one distant
+    segment cannot swallow the panel. Vertical position is the real perpendicular
+    offset from the binder. Secondary structure, residue order and strand direction
+    all come from the coordinates, and runs are drawn back to front by mean depth.
+
+    Two things are deliberately not preserved, because a ~20x15 A wall cannot be
+    rendered face-on inside an 11:1 strip: the wall's global curvature (it is
+    unrolled), and the vertical scale, which is compressed relative to the
+    horizontal. The returned float is that compression ratio, for reporting.
+    """
+    if not placed_segments:
+        return {}, "Loop", [], 1.0
+
     n_rec = len(rec_res)
 
+    # ---- 1. Expand each contacting stretch into a real contiguous backbone run ----
+    runs: list[dict[str, Any]] = []
     for seg_ord in placed_segments:
         if not seg_ord:
             continue
         ch = seg_ord[0]["chain"]
-        rec_indices = [int(it["rec_index"]) for it in seg_ord]
-        is_rev = len(rec_indices) >= 2 and rec_indices[-1] < rec_indices[0]
-        i_min, i_max = min(rec_indices), max(rec_indices)
-
-        # Expand ±2 flanking sequence neighbors within the same chain
-        lo = i_min
-        for step in range(1, 3):
-            if i_min - step >= 0 and rec_res[i_min - step]["chain"] == ch:
-                lo = i_min - step
+        idxs = [int(it["rec_index"]) for it in seg_ord]
+        lo, hi = min(idxs), max(idxs)
+        for _ in range(3):
+            if lo - 1 >= 0 and rec_res[lo - 1]["chain"] == ch:
+                lo -= 1
             else:
                 break
-        hi = i_max
-        for step in range(1, 3):
-            if i_max + step < n_rec and rec_res[i_max + step]["chain"] == ch:
-                hi = i_max + step
+        for _ in range(3):
+            if hi + 1 < n_rec and rec_res[hi + 1]["chain"] == ch:
+                hi += 1
             else:
                 break
+        runs.append({"ch": ch, "lo": lo, "hi": hi, "items": list(seg_ord)})
 
-        seg_seq = [k for k in range(lo, hi + 1) if rec_res[k]["chain"] == ch]
-        if is_rev:
-            seg_seq.reverse()
-        if not seg_seq:
+    runs.sort(key=lambda r: (r["ch"], r["lo"]))
+    merged: list[dict[str, Any]] = []
+    for r in runs:
+        if merged and merged[-1]["ch"] == r["ch"] and r["lo"] <= merged[-1]["hi"] + 2:
+            m = merged[-1]
+            m["hi"] = max(m["hi"], r["hi"])
+            m["items"].extend(r["items"])
+        else:
+            merged.append(dict(r))
+    if not merged:
+        return {}, "Loop", [], 1.0
+
+    # ---- 2. Face-on view frame from the wall's own geometry ----
+    # The binder's principal axes are the wrong camera: a small ligand says nothing
+    # about how its pocket wall is laid out, and the wall ends up projected edge-on
+    # as an unreadable knot. Taking the wall's own principal axes views it face-on,
+    # which is exactly the view a structural biologist would choose for a pocket.
+    c_vec = np.asarray(center, dtype=np.float64)
+    all_ss: list[str] = []
+    kept: list[dict[str, Any]] = []
+    for r in merged:
+        seq = [k for k in range(r["lo"], r["hi"] + 1) if rec_res[k]["chain"] == r["ch"]]
+        if not seq:
             continue
+        r["seq"] = seq
+        r["ss"] = [str(rec_res[k].get("ss", "C")) for k in seq]
+        r["cas"] = np.asarray([rec_res[k]["ca_xyz"] for k in seq], dtype=np.float64)
+        all_ss.extend(r["ss"])
+        kept.append(r)
+    if not kept:
+        return {}, "Loop", [], 1.0
 
-        cas = np.asarray([rec_res[k]["ca_xyz"] for k in seg_seq], dtype=np.float64)
-        ss_vals = [str(rec_res[k].get("ss", "C")) for k in seg_seq]
-        all_ss_seen.extend(ss_vals)
+    cas_all = np.vstack([r["cas"] for r in kept])
+    w_center = cas_all.mean(axis=0)
+    X = cas_all - w_center
+    if X.shape[0] >= 3:
+        _, _, vt = np.linalg.svd(X, full_matrices=False)
+        v1 = _normalize_vec(vt[0], np.asarray(ux, dtype=np.float64))
+        v2 = _normalize_vec(vt[1], np.asarray(uy, dtype=np.float64))
+    else:
+        v1 = _normalize_vec(np.asarray(ux, dtype=np.float64), np.array([1.0, 0.0, 0.0]))
+        v2 = _normalize_vec(np.asarray(uy, dtype=np.float64), np.array([0.0, 1.0, 0.0]))
+    v2 = _normalize_vec(v2 - float(np.dot(v2, v1)) * v1, np.array([0.0, 1.0, 0.0]))
+    v3 = _normalize_vec(np.cross(v1, v2), np.array([0.0, 0.0, 1.0]))
 
-        # Subtle real 3D vertical undulation + graceful outward entry/exit tails
-        ca_mean = cas.mean(axis=0)
-        y_raw = (cas - ca_mean) @ uy
-        y_span = float(np.max(np.abs(y_raw)))
-        y_undul = (y_raw / y_span) * 0.22 if y_span > 1e-4 else np.zeros(len(seg_seq), dtype=np.float64)
-        ys_seg = y_band + y_undul
+    # +v2 must point away from the binder, so the ligand-facing surface lands on the
+    # inner edge of the band and side chains hang toward the binder.
+    if float(np.dot(c_vec - w_center, v2)) > 0.0:
+        v2 = -v2
+        v3 = -v3
 
-        # Monotonic left-to-right X assignment strictly bounded to this segment's disjoint slot span
-        disp_pos = {int(it["rec_index"]): float(anchor_xs[it["canonical_id"]]) for it in seg_ord}
-        core_positions = [(idx_s, disp_pos[r_idx]) for idx_s, r_idx in enumerate(seg_seq) if r_idx in disp_pos]
-        if not core_positions:
-            continue
-        xs_seg = np.zeros(len(seg_seq), dtype=np.float64)
-        c_idxs = np.asarray([p[0] for p in core_positions], dtype=np.float64)
-        c_xs = np.asarray([p[1] for p in core_positions], dtype=np.float64)
-        flank_step = 0.38
-        for j in range(len(seg_seq)):
-            if j < c_idxs[0]:
-                dist_f = float(c_idxs[0] - j)
-                xs_seg[j] = c_xs[0] - dist_f * flank_step
-                ys_seg[j] += side * (0.17 * dist_f)
-            elif j > c_idxs[-1]:
-                dist_f = float(j - c_idxs[-1])
-                xs_seg[j] = c_xs[-1] + dist_f * flank_step
-                ys_seg[j] += side * (0.17 * dist_f)
-            else:
-                xs_seg[j] = float(np.interp(j, c_idxs, c_xs))
+    # Run the chain left-to-right where the backbone allows it.
+    seq_rank = np.arange(X.shape[0], dtype=np.float64)
+    a_probe = X @ v1
+    if X.shape[0] >= 2 and float(np.corrcoef(seq_rank, a_probe)[0, 1] if np.std(a_probe) > 1e-9 else 0.0) < 0.0:
+        v1 = -v1
+        v3 = -v3
 
-        xs_seg = np.clip(xs_seg, -6.55, 6.55)
-        ys_seg = np.clip(ys_seg, y_band - 0.36, y_band + 0.50) if side > 0 else np.clip(ys_seg, y_band - 0.50, y_band + 0.36)
+    for r in kept:
+        rel = r["cas"] - w_center
+        r["a"] = rel @ v1
+        r["b"] = rel @ v2
+        r["depth"] = float(np.mean(rel @ v3))
 
-        pts_2d = np.column_stack([xs_seg, ys_seg])
-        _draw_ribbon_segment(ax, pts_2d, ss_vals, side=side)
+    # ---- 3. Unroll along true arc length in the face-on view ----
+    # A pocket wall is a ~20x15 A sheet; rendered face-on it cannot fit an 11:1
+    # strip. Unrolling along the chain keeps every spacing real -- step lengths
+    # inside a run are the true projected Ca-Ca distances and the jump between two
+    # sequence segments is their real separation -- while guaranteeing a readable
+    # left-to-right band.
+    kept.sort(key=lambda r: (r["ch"], r["lo"]))
+    cursor = 0.0
+    for i, r in enumerate(kept):
+        pts = np.column_stack([r["a"], r["b"]])
+        if pts.shape[0] >= 2:
+            steps = np.concatenate([[0.0], np.linalg.norm(np.diff(pts, axis=0), axis=1)])
+        else:
+            steps = np.zeros(pts.shape[0], dtype=np.float64)
+        r["t"] = cursor + np.cumsum(steps)
+        cursor = float(r["t"][-1]) if r["t"].size else cursor
+        if i + 1 < len(kept):
+            nxt = kept[i + 1]
+            jump = float(np.linalg.norm(
+                np.array([nxt["a"][0], nxt["b"][0]]) - np.array([r["a"][-1], r["b"][-1]])
+            ))
+            cursor += float(np.clip(jump, 2.5, 13.0))
+    total_t = max(cursor, 1e-6)
 
-        idx_to_xy = {seg_seq[j]: (float(xs_seg[j]), float(ys_seg[j])) for j in range(len(seg_seq))}
-        for it in seg_ord:
-            ribbon_xy[it["canonical_id"]] = idx_to_xy.get(
-                int(it["rec_index"]), (float(anchor_xs[it["canonical_id"]]), y_band)
-            )
+    # Which face of the wall we look from is free to choose. Pick the side that puts
+    # each residue nearest the binder atom it actually touches, weighting the bold
+    # polar contacts above the faint hydrophobic ones -- those are the lines a reader
+    # follows. This mirrors the view; it does not distort the geometry.
+    if target_x:
+        pairs: list[tuple[float, float, float]] = []
+        for r in kept:
+            pos = {r["seq"][j]: float(r["t"][j]) for j in range(len(r["seq"]))}
+            for it in r["items"]:
+                tx = target_x.get(it["canonical_id"])
+                if tx is not None and int(it["rec_index"]) in pos:
+                    w = 3.0 if it["kind"] in {"Salt Bridge", "H-Bond"} else 1.0
+                    pairs.append((pos[int(it["rec_index"])], float(tx), w))
+        if pairs:
+            s_probe = max(x_hi - x_lo, 1e-6) / total_t
+            keep_cost = sum(w * abs(x_lo + t * s_probe - tx) for t, tx, w in pairs)
+            flip_cost = sum(w * abs(x_lo + (total_t - t) * s_probe - tx) for t, tx, w in pairs)
+            if flip_cost < keep_cost:
+                for r in kept:
+                    r["t"] = total_t - r["t"]
 
-    return ribbon_xy, _ss_summary_label(all_ss_seen)
+    b_all = np.concatenate([r["b"] for r in kept])
+    b_min = float(b_all.min())
+    ext_b = max(float(b_all.max()) - b_min, 1e-6)
+
+    width = max(x_hi - x_lo, 1e-6)
+    s_x = width / total_t
+    s_y = min(s_x, band_h / ext_b)
+    squash = float(s_x / s_y) if s_y > 1e-9 else 1.0
+
+    # ---- 4. Draw back to front so real overlaps read as genuine depth ----
+    ribbon_xy: dict[str, tuple[float, float]] = {}
+    badge_anchors: list[tuple[str, float]] = []
+    for rank, r in enumerate(sorted(kept, key=lambda q: q["depth"])):
+        xs = np.clip(x_lo + r["t"] * s_x, x_lo, x_hi)
+        ys = y_inner + float(side) * (r["b"] - b_min) * s_y
+
+        _draw_ribbon_segment(
+            ax, np.column_stack([xs, ys]), r["ss"], side=side,
+            palette=WALL_PALETTES["upper" if side > 0 else "lower"],
+            z_base=0.22 * rank,
+        )
+
+        idx_to_xy = {r["seq"][j]: (float(xs[j]), float(ys[j])) for j in range(len(r["seq"]))}
+        fallback = (0.0, float(y_inner))
+        for it in r["items"]:
+            xy = idx_to_xy.get(int(it["rec_index"]), fallback)
+            ribbon_xy[it["canonical_id"]] = xy
+            badge_anchors.append((it["canonical_id"], xy[0]))
+
+    badge_anchors.sort(key=lambda kv: kv[1])
+    return ribbon_xy, _ss_summary_label(all_ss), badge_anchors, squash
 
 
 def _draw_residue_sidechain_skeleton(
@@ -1760,13 +1897,6 @@ def plot_2d_atomic_interaction_diagram(
             except Exception:
                 pass
 
-    mid_cap = (
-        "PEPTIDE LIGAND\nBACKBONE SKELETON\n(N-terminus → C-terminus)"
-        if binder_mode == "peptide"
-        else "SMALL-MOLECULE\nLIGAND ARCHITECTURE\n(2D Atom-Resolved)"
-    )
-    fig.text(0.095, 0.402, mid_cap, fontsize=8.0, fontweight="bold", color="#1E293B", ha="center", va="center", linespacing=1.35)
-
     # Bottom metrics card
     ax_met = _add_card((0.014, 0.095, 0.162, 0.215))
     ax_met.text(0.5, 0.87, "Complex Metrics", fontsize=8.8, fontweight="bold", color="#0F172A", ha="center", va="center")
@@ -1796,7 +1926,7 @@ def plot_2d_atomic_interaction_diagram(
         plt.close(fig)
         return out
 
-    upper_items, lower_items, (_, _, uy, _) = _partition_pocket_upper_lower(info, inter)
+    upper_items, lower_items, (p_center, p_ux, uy, p_uz) = _partition_pocket_upper_lower(info, inter)
 
     # ---- Central Binder ----
     atom_xy: dict[int, tuple[float, float]] = {}
@@ -1807,7 +1937,7 @@ def plot_2d_atomic_interaction_diagram(
         bcoords = np.asarray([a["xyz"] for a in bind_atoms], dtype=np.float64)
         b2d, _, _ = _project_svd_2d(bcoords)
         radii = np.linalg.norm(b2d, axis=1)
-        scale = 0.96 / max(float(np.max(radii)), 0.72)
+        scale = 1.08 / max(float(np.max(radii)), 0.72)
         b2d_s = b2d * scale
         for i in range(len(bind_atoms)):
             atom_xy[i] = (float(b2d_s[i, 0]), float(b2d_s[i, 1]))
@@ -1818,20 +1948,20 @@ def plot_2d_atomic_interaction_diagram(
             dv = p2 - p1
             dn = float(np.linalg.norm(dv))
             if dmat_b[i, j] <= 1.39 and dn > 1e-4:
-                nrm = np.array([-dv[1], dv[0]]) / dn * 0.044
-                ax.plot([p1[0] + nrm[0], p2[0] + nrm[0]], [p1[1] + nrm[1], p2[1] + nrm[1]], color="#1E293B", lw=2.1, solid_capstyle="round", zorder=5.0)
-                ax.plot([p1[0] - nrm[0], p2[0] - nrm[0]], [p1[1] - nrm[1], p2[1] - nrm[1]], color="#1E293B", lw=2.1, solid_capstyle="round", zorder=5.0)
+                nrm = np.array([-dv[1], dv[0]]) / dn * 0.052
+                ax.plot([p1[0] + nrm[0], p2[0] + nrm[0]], [p1[1] + nrm[1], p2[1] + nrm[1]], color="#1E293B", lw=2.3, solid_capstyle="round", zorder=5.0)
+                ax.plot([p1[0] - nrm[0], p2[0] - nrm[0]], [p1[1] - nrm[1], p2[1] - nrm[1]], color="#1E293B", lw=2.3, solid_capstyle="round", zorder=5.0)
             else:
-                ax.plot([p1[0], p2[0]], [p1[1], p2[1]], color="#1E293B", lw=2.6, solid_capstyle="round", zorder=5.0)
+                ax.plot([p1[0], p2[0]], [p1[1], p2[1]], color="#1E293B", lw=2.9, solid_capstyle="round", zorder=5.0)
         for i, ba in enumerate(bind_atoms):
             x, y = atom_xy[i]
             el = ba["elem"].upper()
             if el == "C":
-                ax.add_patch(Circle((x, y), 0.072, facecolor="#334155", edgecolor="white", lw=0.7, zorder=6.0))
+                ax.add_patch(Circle((x, y), 0.082, facecolor="#334155", edgecolor="white", lw=0.8, zorder=6.0))
             else:
                 col = CPK_COLORS.get(el, "#334155")
-                ax.add_patch(Circle((x, y), 0.21, facecolor=col, edgecolor="white", lw=1.2, zorder=6.1))
-                ax.text(x, y, ba["name"], color="white", fontsize=6.4, fontweight="bold", ha="center", va="center", zorder=6.5)
+                ax.add_patch(Circle((x, y), 0.235, facecolor=col, edgecolor="white", lw=1.3, zorder=6.1))
+                ax.text(x, y, ba["name"], color="white", fontsize=7.0, fontweight="bold", ha="center", va="center", zorder=6.5)
     else:
         b_res = info["binder_residues"]
         n_pep_total = len(b_res)
@@ -1895,31 +2025,109 @@ def plot_2d_atomic_interaction_diagram(
         return res_xy.get(int(item["best_binder_idx"]), (0.0, 0.0))
 
     # Strict multi-tier vertical bands (zero overlap between ribbons, badges, sidechains & contacts)
-    y_band = 3.68
-    y_badge = 2.84
-    y_stem = 2.42
+    # Vertical budget: the wall occupies a real projected band whose inner edge sits
+    # just clear of the badge tier; everything below hangs into the open pocket.
+    y_inner = 3.02
+    band_h = 1.34
+    y_badge = 2.48
+    y_stem = 2.12
     sidechain_rad = 0.68 if binder_mode == "peptide" else 0.66
 
-    # Segment-first strictly disjoint horizontal layout
-    upper_segs, upper_xs, upper_bw = _layout_pocket_side(upper_items, lambda it: _binder_target_xy(it)[0])
-    lower_segs, lower_xs, lower_bw = _layout_pocket_side(lower_items, lambda it: _binder_target_xy(it)[0])
+    # Group contacts into sequence-contiguous stretches (ordering only -- the actual
+    # horizontal placement now comes from the real projected backbone below).
+    upper_segs, _, upper_bw = _layout_pocket_side(upper_items, lambda it: _binder_target_xy(it)[0])
+    lower_segs, _, lower_bw = _layout_pocket_side(lower_items, lambda it: _binder_target_xy(it)[0])
 
     rec_res = info["receptor_residues"]
-    upper_ribbon_xy, upper_ss = _draw_pocket_backbone_ribbon(ax, rec_res, upper_segs, upper_xs, side=+1, y_band=y_band, uy=uy)
-    lower_ribbon_xy, lower_ss = _draw_pocket_backbone_ribbon(ax, rec_res, lower_segs, lower_xs, side=-1, y_band=-y_band, uy=uy)
-
-    ax.text(0.0, 4.58, f"RECEPTOR BACKBONE SKELETON — UPPER POCKET ({upper_ss})",
-            fontsize=8.6, fontweight="bold", color="#1E293B", ha="center", va="center", zorder=9.0)
-    ax.text(0.0, -4.58, f"RECEPTOR BACKBONE SKELETON — LOWER POCKET ({lower_ss})",
-            fontsize=8.6, fontweight="bold", color="#1E293B", ha="center", va="center", zorder=9.0)
-
-    fig.text(
-        0.095, 0.342, f"Upper: {upper_ss}\nLower: {lower_ss}",
-        fontsize=6.5, color="#64748B", ha="center", va="center", linespacing=1.35,
+    tgt_x = {it["canonical_id"]: _binder_target_xy(it)[0] for it in inter}
+    upper_ribbon_xy, upper_ss, upper_anchors, upper_squash = _draw_pocket_backbone_ribbon(
+        ax, rec_res, upper_segs, side=+1, y_inner=y_inner, band_h=band_h,
+        center=p_center, ux=p_ux, uy=uy, uz=p_uz, target_x=tgt_x,
     )
+    lower_ribbon_xy, lower_ss, lower_anchors, lower_squash = _draw_pocket_backbone_ribbon(
+        ax, rec_res, lower_segs, side=-1, y_inner=-y_inner, band_h=band_h,
+        center=p_center, ux=p_ux, uy=uy, uz=p_uz, target_x=tgt_x,
+    )
+
+    def _badge_slots(anchors: list[tuple[str, float]], badge_w: float) -> dict[str, float]:
+        """Park each badge under its own residue on the wall, then de-overlap in place."""
+        if not anchors:
+            return {}
+        xs = _relax_x_positions(
+            [a_x for _, a_x in anchors], min_sep=badge_w + 0.10,
+            lo=-6.30 + badge_w / 2.0, hi=6.30 - badge_w / 2.0,
+        )
+        return {cid: float(x) for (cid, _), x in zip(anchors, xs)}
+
+    upper_xs = _badge_slots(upper_anchors, upper_bw)
+    lower_xs = _badge_slots(lower_anchors, lower_bw)
+
+    ax.text(0.0, 4.72, f"RECEPTOR BACKBONE SKELETON — UPPER POCKET ({upper_ss})",
+            fontsize=8.6, fontweight="bold", color="#1E293B", ha="center", va="center", zorder=9.0)
+    ax.text(0.0, -4.72, f"RECEPTOR BACKBONE SKELETON — LOWER POCKET ({lower_ss})",
+            fontsize=8.6, fontweight="bold", color="#1E293B", ha="center", va="center", zorder=9.0)
+
+    # ---- Left Column: Pocket & Ligand Architecture card ----
+    ax_arc2 = _add_card((0.014, 0.318, 0.162, 0.166))
+    ax_arc2.text(0.5, 0.855, "Pocket & Ligand Architecture", fontsize=7.9, fontweight="bold", color="#0F172A", ha="center", va="center")
+    ax_arc2.plot([0.09, 0.91], [0.73, 0.73], color="#E2E8F0", lw=1.0)
+    if binder_mode == "peptide":
+        n_bres = len(info["binder_residues"])
+        arc_rows = [("Binder", f"Peptide · {n_bres} res"), ("Backbone", "N → C skeleton")]
+    else:
+        lig_nm = str(bind_atoms[0].get("resname", "LIG")).upper() if bind_atoms else "LIG"
+        arc_rows = [("Binder", f"Small molecule · {lig_nm}"), ("Heavy atoms", f"{len(bind_atoms)}")]
+    arc_rows += [("Upper wall", upper_ss), ("Lower wall", lower_ss)]
+    # State the one liberty the wall view takes, rather than leaving it implicit.
+    wall_squash = max(float(upper_squash), float(lower_squash))
+    arc_rows.append(("Wall view", f"Unrolled · {wall_squash:.1f}:1"))
+    ys_a = np.linspace(0.58, 0.12, len(arc_rows))
+    for y_a, (ak, av) in zip(ys_a, arc_rows):
+        av_short = av if len(av) <= 21 else av[:20] + "…"
+        ax_arc2.text(0.08, float(y_a), f"{ak}:", fontsize=6.6, color="#475569", ha="left", va="center")
+        ax_arc2.text(0.92, float(y_a), av_short, fontsize=6.6, fontweight="bold", color="#0F172A", ha="right", va="center")
 
     polar_items = [it for it in inter if it["kind"] in {"Salt Bridge", "H-Bond"}]
     tightest_id = min(polar_items, key=lambda it: it["display_dist_a"])["canonical_id"] if polar_items else None
+
+    # Occupancy map used to keep distance callouts off the ligand and off each other.
+    label_boxes: list[tuple[float, float, float, float]] = []
+    for _lx, _ly in atom_xy.values():
+        label_boxes.append((_lx - 0.27, _ly - 0.27, _lx + 0.27, _ly + 0.27))
+    for _rx, _ry in res_xy.values():
+        label_boxes.append((_rx - 0.46, _ry - 0.46, _rx + 0.46, _ry + 0.46))
+
+    def _place_dist_label(
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+        text: str,
+        col: str,
+        bold: bool,
+        edge_lw: float,
+    ) -> tuple[float, float]:
+        """Slide the callout along its contact line to the first collision-free slot."""
+        w = 0.078 * len(text) + 0.20
+        h = 0.30
+        best: tuple[float, float, float, tuple[float, float, float, float]] | None = None
+        for frac in (0.46, 0.38, 0.54, 0.31, 0.62, 0.24, 0.70, 0.17, 0.77):
+            mx = p0[0] + (p1[0] - p0[0]) * frac
+            my = p0[1] + (p1[1] - p0[1]) * frac
+            box = (mx - w / 2.0, my - h / 2.0, mx + w / 2.0, my + h / 2.0)
+            ov = sum(_box_overlap(box, b) for b in label_boxes)
+            if best is None or ov < best[0]:
+                best = (ov, mx, my, box)
+            if ov <= 0.0:
+                break
+        assert best is not None
+        _, mx, my, box = best
+        label_boxes.append(box)
+        ax.text(
+            mx, my, text,
+            fontsize=6.5, fontweight="bold" if bold else "normal", color=col, ha="center", va="center",
+            bbox=dict(boxstyle="round,pad=0.13", facecolor="white", edgecolor=col, lw=edge_lw, alpha=0.96),
+            zorder=7.2,
+        )
+        return mx, my
 
     def _draw_side_contacts(
         placed_segs: list[list[dict[str, Any]]],
@@ -1944,7 +2152,7 @@ def plot_2d_atomic_interaction_diagram(
             for it in seg_ord:
                 cid = it["canonical_id"]
                 bx_p = slot_xs[cid]
-                rx_rib, ry_rib = ribbon_xy.get(cid, (bx_p, side * y_band))
+                rx_rib, ry_rib = ribbon_xy.get(cid, (bx_p, side * y_inner))
                 tx_raw, ty_raw = _binder_target_xy(it)
 
                 # Vertical leader connecting ribbon -> badge -> Cα stem dot
@@ -1965,14 +2173,9 @@ def plot_2d_atomic_interaction_diagram(
                         col = KIND_COLORS[p["kind"]]
                         lw = 2.0 if p["kind"] == "Salt Bridge" else 1.85
                         ax.plot([tip_x, bx_end], [tip_y, by_end], linestyle="--", color=col, lw=lw, zorder=3.8)
-                        frac = 0.42 + 0.20 * k
-                        mx = tip_x + (bx_end - tip_x) * frac
-                        my = tip_y + (by_end - tip_y) * frac
-                        ax.text(
-                            mx, my, f"{p['dist_a']:.2f} Å",
-                            fontsize=6.5, fontweight="bold", color=col, ha="center", va="center",
-                            bbox=dict(boxstyle="round,pad=0.13", facecolor="white", edgecolor=col, lw=0.65, alpha=0.96),
-                            zorder=7.2,
+                        _place_dist_label(
+                            (tip_x, tip_y), (bx_end, by_end), f"{p['dist_a']:.2f} Å",
+                            col=col, bold=True, edge_lw=0.65,
                         )
                 else:
                     col = KIND_COLORS[it["kind"]]
@@ -1983,20 +2186,24 @@ def plot_2d_atomic_interaction_diagram(
                     else:
                         end_x, end_y = tx_raw, ty_raw
                     ax.plot([tip_x, end_x], [tip_y, end_y], linestyle=ls, color=col, lw=lw, zorder=3.8)
-                    stagger = 0.42 if (rank_counter % 2 == 0) else 0.58
-                    mx = tip_x + (end_x - tip_x) * stagger
-                    my = tip_y + (end_y - tip_y) * stagger
-                    d_txt = f"{it['display_dist_a']:.2f} Å" if it["kind"] != "Hydrophobic / VdW" else f"{it['display_dist_a']:.1f} Å"
-                    ax.text(
-                        mx, my, d_txt,
-                        fontsize=6.5, fontweight="bold" if it["kind"] != "Hydrophobic / VdW" else "normal",
-                        color=col, ha="center", va="center",
-                        bbox=dict(boxstyle="round,pad=0.13", facecolor="white", edgecolor=col, lw=0.6 if it["kind"] != "Hydrophobic / VdW" else 0.45, alpha=0.96),
-                        zorder=7.2,
+                    is_polar = it["kind"] != "Hydrophobic / VdW"
+                    d_txt = f"{it['display_dist_a']:.2f} Å" if is_polar else f"{it['display_dist_a']:.1f} Å"
+                    mx, my = _place_dist_label(
+                        (tip_x, tip_y), (end_x, end_y), d_txt,
+                        col=col, bold=is_polar, edge_lw=0.6 if is_polar else 0.45,
                     )
                     if cid == tightest_id:
+                        tw, th = 1.00, 0.24
+                        t_dy = -0.26 * (1 if side > 0 else -1)
+                        t_box = (mx - tw / 2.0, my + t_dy - th / 2.0, mx + tw / 2.0, my + t_dy + th / 2.0)
+                        for cand_dy in (t_dy, -t_dy, 1.8 * t_dy, -1.8 * t_dy):
+                            cand = (mx - tw / 2.0, my + cand_dy - th / 2.0, mx + tw / 2.0, my + cand_dy + th / 2.0)
+                            if sum(_box_overlap(cand, b) for b in label_boxes) <= 0.0:
+                                t_dy, t_box = cand_dy, cand
+                                break
+                        label_boxes.append(t_box)
                         ax.text(
-                            mx, my - 0.25 * (1 if side > 0 else -1), "Tightest contact",
+                            mx, my + t_dy, "Tightest contact",
                             fontsize=5.5, fontweight="bold", color="#065F46", ha="center", va="center",
                             bbox=dict(boxstyle="round,pad=0.05", facecolor="#ECFDF5", edgecolor="none", alpha=0.90),
                             zorder=7.3,
@@ -2064,13 +2271,16 @@ def plot_2d_atomic_interaction_diagram(
         Line2D([0], [0], color="#009E73", lw=1.9, ls="--", label="H-Bond (≤ 3.5 Å)"),
         Line2D([0], [0], color="#64748B", lw=1.4, ls=":", label="Hydrophobic / VdW (≤ 4.5 Å)"),
         Patch(facecolor="#FEF3C7", edgecolor="#D97706", lw=1.6, label="★ UniProt Pin"),
-        Patch(facecolor="#BDD3E9", edgecolor="#334E68", lw=1.1, label="Real 3D Helix / Strand / Loop"),
+        Patch(facecolor=WALL_PALETTES["upper"]["fill"], edgecolor=WALL_PALETTES["upper"]["edge"], lw=1.1,
+              label="Upper Wall (real 3D SS)"),
+        Patch(facecolor=WALL_PALETTES["lower"]["fill"], edgecolor=WALL_PALETTES["lower"]["edge"], lw=1.1,
+              label="Lower Wall (real 3D SS)"),
         Patch(facecolor="#4B86B4" if binder_mode == "peptide" else "#009E73", edgecolor="#1E293B", lw=1.0,
               label="Peptide Ligand (N→C)" if binder_mode == "peptide" else "Small-Molecule Ligand"),
     ]
     ax_foot.legend(
         handles=legend_handles, loc="center left", bbox_to_anchor=(0.0, 0.42),
-        ncol=6, frameon=False, fontsize=7.1, handlelength=2.0, columnspacing=1.15,
+        ncol=7, frameon=False, fontsize=6.8, handlelength=1.8, columnspacing=0.95,
     )
     ax_foot.text(0.998, 0.42, summary_text, fontsize=7.3, fontweight="bold", color="#1E293B", ha="right", va="center")
 
@@ -2144,10 +2354,18 @@ def write_pymol_render_script(
         "set depth_cue, 0",
         "set two_sided_lighting, 1",
         "set label_font_id, 7",
-        "set label_size, 16",
+        "set label_size, 13",
         "set label_color, black",
         "set label_bg_color, white",
-        "set label_bg_transparency, 0.20",
+        "set label_bg_transparency, 0.08",
+        "set label_outline_color, white",
+        "set label_distance_digits, 1",
+        # Float labels toward the camera and draw leader lines so residue names
+        # never sit on top of the sticks or on each other.
+        "set label_position, (0, 0, 3.0)",
+        "set label_connector, 1",
+        "set label_connector_color, gray60",
+        "set label_connector_width, 1",
         "set_color bb_emerald, [0.00, 0.62, 0.45]",
         "set_color bb_gold,    [0.90, 0.62, 0.00]",
         "set_color bb_sky,     [0.34, 0.71, 0.91]",
@@ -2200,7 +2418,7 @@ def write_pymol_render_script(
         [
             "hide sticks, hydro",
             "orient rec_sel",
-            "zoom rec_sel, 2.0",
+            "zoom rec_sel, 1.0",
             f"png {g_png}, width=1400, height=1100, dpi=300, ray=1",
             "",
             "# ---- Panel (b): Atomic Close-Up + Crystal Reference Overlay ----",
@@ -2279,7 +2497,7 @@ def write_pymol_render_script(
             ]
         )
 
-    label_items = (pin_pocket + nonpin_pocket)[:7]
+    label_items = (pin_pocket + nonpin_pocket)[:6]
     if label_items:
         lbl_expr = " or ".join(f"(chain {it['chain']} and resi {it['resnum']}{it['icode']})" for it in label_items)
         lines.append(f"select pocket_ca, docked and ({lbl_expr}) and name CA")
@@ -2288,7 +2506,7 @@ def write_pymol_render_script(
     lines.extend(
         [
             "orient binder_sel | pocket_sel",
-            "zoom binder_sel | pocket_sel, 3.2",
+            "zoom binder_sel | pocket_sel, 3.8",
             f"png {z_png}, width=1600, height=1100, dpi=300, ray=1",
             f"save {pse}",
             "quit",
@@ -2336,7 +2554,7 @@ def _write_pymol_python_driver(
     pocket_sel_expr = f"docked and ({' or '.join(pocket_terms)})" if pocket_terms else f"byres ({rec_sel} within 4.0 of {binder_sel})"
     pin_pocket = [it for it in top_pocket if it["is_uniprot_pin"]]
     nonpin_pocket = [it for it in top_pocket if not it["is_uniprot_pin"]]
-    label_items = (pin_pocket + nonpin_pocket)[:7]
+    label_items = (pin_pocket + nonpin_pocket)[:6]
 
     payload = {
         "complex_pdb": Path(complex_pdb).resolve().as_posix(),
@@ -2376,10 +2594,18 @@ def _write_pymol_python_driver(
         'cmd.set("depth_cue", 0)\n'
         'cmd.set("two_sided_lighting", 1)\n'
         'cmd.set("label_font_id", 7)\n'
-        'cmd.set("label_size", 16)\n'
+        'cmd.set("label_size", 13)\n'
         'cmd.set("label_color", "black")\n'
         'cmd.set("label_bg_color", "white")\n'
-        'cmd.set("label_bg_transparency", 0.20)\n'
+        'cmd.set("label_bg_transparency", 0.08)\n'
+        '# Float labels toward the camera with leader lines (newer PyMOL only).\n'
+        'for _k, _v in (("label_outline_color", "white"), ("label_distance_digits", 1),\n'
+        '               ("label_position", "(0, 0, 3.0)"), ("label_connector", 1),\n'
+        '               ("label_connector_color", "gray60"), ("label_connector_width", 1)):\n'
+        '    try:\n'
+        '        cmd.set(_k, _v)\n'
+        '    except Exception:\n'
+        '        pass\n'
         'cmd.set_color("bb_emerald", [0.00, 0.62, 0.45])\n'
         'cmd.set_color("bb_gold",    [0.90, 0.62, 0.00])\n'
         'cmd.set_color("bb_sky",     [0.34, 0.71, 0.91])\n'
@@ -2418,7 +2644,7 @@ def _write_pymol_python_driver(
         '    util.cnc("binder_sel")\n'
         'cmd.hide("sticks", "hydro")\n'
         'cmd.orient("rec_sel")\n'
-        'cmd.zoom("rec_sel", 2.0)\n'
+        'cmd.zoom("rec_sel", 1.0)\n'
         'cmd.png(CFG["global_png"], width=1400, height=1100, dpi=300, ray=1)\n'
         'cmd.hide("surface", "rec_sel")\n'
         'cmd.set("cartoon_transparency", 0.68, "rec_sel")\n'
@@ -2465,7 +2691,7 @@ def _write_pymol_python_driver(
         '    cmd.select("pocket_ca", f\'docked and ({CFG["label_expr"]}) and name CA\')\n'
         '    cmd.label("pocket_ca", \'"%s%s" % (resn.capitalize(), resi)\')\n'
         'cmd.orient("binder_sel | pocket_sel")\n'
-        'cmd.zoom("binder_sel | pocket_sel", 3.2)\n'
+        'cmd.zoom("binder_sel | pocket_sel", 3.8)\n'
         'cmd.png(CFG["closeup_png"], width=1600, height=1100, dpi=300, ray=1)\n'
         'cmd.save(CFG["session_pse"])\n'
         'cmd.quit()\n'
