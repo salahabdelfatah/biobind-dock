@@ -16,6 +16,7 @@ from biobind_dock.plotting import (
 from biobind_dock.prep import _format_pdb_atom_line
 from biobind_dock.visualize3d import (
     analyze_atomic_interactions,
+    assign_secondary_structure,
     plot_2d_atomic_interaction_diagram,
     render_pymol_binding_site,
     write_interactive_3dmol_html,
@@ -147,3 +148,92 @@ def test_visualize3d_small_molecule_and_peptide_offline(tmp_path: Path) -> None:
         uniprot_pin_seq_indices=[1], subtitle="Unit test peptide",
     )
     assert p2d_pep.is_file() and p2d_pep.stat().st_size > 5000
+
+
+def _nerf_place(a: np.ndarray, b: np.ndarray, c: np.ndarray, bond_len: float, angle_deg: float, torsion_deg: float) -> np.ndarray:
+    bc = c - b
+    bc = bc / np.linalg.norm(bc)
+    n = np.cross(b - a, bc)
+    n = n / np.linalg.norm(n)
+    m = np.cross(n, bc)
+    ang = np.radians(angle_deg)
+    tor = np.radians(torsion_deg)
+    return c + bond_len * (-np.cos(ang) * bc + np.sin(ang) * np.cos(tor) * m + np.sin(ang) * np.sin(tor) * n)
+
+
+def _build_ideal_segment(
+    n_res: int,
+    phi_deg: float,
+    psi_deg: float,
+    resnames: list[str],
+    chain: str,
+    start_resnum: int,
+    origin: tuple[float, float, float],
+    atom_serial_start: int,
+) -> tuple[list[str], int]:
+    lines: list[str] = []
+    serial = atom_serial_start
+    ox, oy, oz = origin
+    n_cur = np.array([ox, oy, oz], dtype=np.float64)
+    ca_cur = np.array([ox + 1.46, oy, oz], dtype=np.float64)
+    c_cur = np.array([ox + 2.01, oy + 1.42, oz], dtype=np.float64)
+
+    for i in range(n_res):
+        rn = resnames[i % len(resnames)]
+        resnum = start_resnum + i
+        o_cur = _nerf_place(n_cur, ca_cur, c_cur, 1.23, 120.5, psi_deg + 180.0)
+        for aname, pos, elem in (("N", n_cur, "N"), ("CA", ca_cur, "C"), ("C", c_cur, "C"), ("O", o_cur, "O")):
+            lines.append(_format_pdb_atom_line("ATOM", serial, aname, rn, chain, resnum, "", float(pos[0]), float(pos[1]), float(pos[2]), 1.0, 95.0, elem))
+            serial += 1
+        # Add simple CB atom for non-GLY residues
+        if rn != "GLY":
+            cb_cur = _nerf_place(n_cur, c_cur, ca_cur, 1.53, 110.5, -122.0)
+            lines.append(_format_pdb_atom_line("ATOM", serial, "CB", rn, chain, resnum, "", float(cb_cur[0]), float(cb_cur[1]), float(cb_cur[2]), 1.0, 95.0, "C"))
+            serial += 1
+        if i < n_res - 1:
+            n_next = _nerf_place(n_cur, ca_cur, c_cur, 1.33, 116.2, psi_deg)
+            ca_next = _nerf_place(ca_cur, c_cur, n_next, 1.46, 121.7, 180.0)
+            c_next = _nerf_place(c_cur, n_next, ca_next, 1.52, 111.0, phi_deg)
+            n_cur, ca_cur, c_cur = n_next, ca_next, c_next
+    return lines, serial
+
+
+def test_secondary_structure_assignment_and_rich_skeleton_diagram(tmp_path: Path) -> None:
+    # Build ideal alpha-helix (8 res, chain A 1-8) on upper side and extended beta-strand (6 res, chain A 20-25) below
+    h_lines, serial = _build_ideal_segment(
+        8, -57.0, -47.0, ["ALA", "LEU", "PHE", "GLU", "TRP", "HIS", "GLN", "ALA"], "A", 1, (0.0, 4.5, 0.0), 1
+    )
+    e_lines, serial = _build_ideal_segment(
+        6, -135.0, 135.0, ["VAL", "ILE", "PHE", "TYR", "LEU", "GLY"], "A", 20, (0.0, -4.5, 0.0), serial
+    )
+    # 4-residue peptide ligand sandwiched near the pocket groove between helix & strand
+    p_lines, serial = _build_ideal_segment(
+        4, -120.0, 120.0, ["ASP", "GLN", "ILE", "LEU"], "B", 1, (1.5, 0.5, 0.0), serial
+    )
+    cplx_pdb = tmp_path / "helix_strand_complex.pdb"
+    cplx_pdb.write_text("\n".join(h_lines + e_lines + ["TER"] + p_lines + ["TER", "END"]) + "\n", encoding="utf-8")
+
+    info = analyze_atomic_interactions(
+        cplx_pdb, receptor_chains=["A"], binder_chains=["B"], uniprot_pin_resnums=[3, 22]
+    )
+    ss_list = assign_secondary_structure(info["receptor_residues"])
+    assert "H" in ss_list, f"Expected helix assignment 'H' in {ss_list}"
+    assert "E" in ss_list, f"Expected beta-strand assignment 'E' in {ss_list}"
+
+    out_png = plot_2d_atomic_interaction_diagram(
+        cplx_pdb,
+        tmp_path / "plots",
+        "HelixStrandTest",
+        receptor_chains=["A"],
+        binder_chains=["B"],
+        uniprot_pin_resnums=[3, 22],
+        subtitle="ipTM 0.950 | DockQ 0.850 (High) | UniProt TEST01: Verified On-Target",
+        metrics={
+            "Complex": "HelixStrandTest",
+            "ipTM": "0.950",
+            "DockQ": "0.850 (High)",
+            "UniProt": "TEST01",
+            "Status": "Verified On-Target",
+        },
+    )
+    assert out_png.is_file() and out_png.stat().st_size > 20000

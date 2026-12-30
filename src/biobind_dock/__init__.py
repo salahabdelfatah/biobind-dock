@@ -16,6 +16,7 @@ from biobind_dock.uniprot_site import (
 )
 from biobind_dock.visualize3d import (
     analyze_atomic_interactions,
+    assign_secondary_structure,
     plot_2d_atomic_interaction_diagram,
     render_pymol_binding_site,
     write_interactive_3dmol_html,
@@ -39,6 +40,7 @@ __all__ = [
     "rank_and_evaluate_poses",
     "export_to_biobind_md",
     "analyze_atomic_interactions",
+    "assign_secondary_structure",
     "plot_2d_atomic_interaction_diagram",
     "render_pymol_binding_site",
     "write_interactive_3dmol_html",
