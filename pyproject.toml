@@ -49,6 +49,9 @@ bio = [
 cofold = [
   "boltz>=2.0",
 ]
+viz = [
+  "pymol-open-source-whl>=3.1",
+]
 dev = [
   "pytest>=8.0",
   "ruff>=0.6",

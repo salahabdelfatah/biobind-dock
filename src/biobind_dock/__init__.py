@@ -2,6 +2,7 @@
 
 from biobind_dock.config import DockJobConfig, HandoffConfig, PocketConfig, load_dock_config
 from biobind_dock.handoff import export_to_biobind_md
+from biobind_dock.hybrid_figure import plot_hybrid_binding_figure
 from biobind_dock.pocket import select_binding_site
 from biobind_dock.scoring import (
     compute_dockq_metrics,
@@ -43,5 +44,6 @@ __all__ = [
     "assign_secondary_structure",
     "plot_2d_atomic_interaction_diagram",
     "render_pymol_binding_site",
+    "plot_hybrid_binding_figure",
     "write_interactive_3dmol_html",
 ]
